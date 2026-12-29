@@ -44,6 +44,9 @@ function checkAccount({ name, email, password }) {
       /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()),
     "Enter a valid email.",
   );
+  checkPassword(password);
+}
+function checkPassword(password) {
   check(
     typeof password === "string" &&
       password.length >= 8 &&
@@ -57,6 +60,7 @@ module.exports = {
   checkDate,
   checkFuture,
   checkAccount,
+  checkPassword,
   checkTime,
   today,
   time,

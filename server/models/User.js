@@ -10,6 +10,7 @@ const userSchema = new mongoose.Schema(
       enum: ["patient", "doctor", "admin"],
       default: "patient",
     },
+    sessionVersion: { type: Number, default: 0 },
     specialization: String,
     consultationFee: Number,
   },

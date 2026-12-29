@@ -1,7 +1,12 @@
 const router = require("express").Router();
 const { rateLimit } = require("express-rate-limit");
 const User = require("../models/User");
-const { register, login } = require("../controllers/authController");
+const { protect } = require("../middleware/authMiddleware");
+const {
+  register,
+  login,
+  changePassword,
+} = require("../controllers/authController");
 
 const limit = rateLimit({
   windowMs: 15 * 60000,
@@ -11,6 +16,7 @@ const limit = rateLimit({
 });
 router.post("/register", limit, register);
 router.post("/login", limit, login);
+router.post("/change-password", limit, protect, changePassword);
 router.get("/doctors", async (req, res) => {
   res.json(
     await User.find({ role: "doctor" })

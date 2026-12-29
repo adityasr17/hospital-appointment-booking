@@ -77,13 +77,11 @@ app.get("/{*path}", (req, res, next) => {
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err.code === 11000)
-    return res
-      .status(409)
-      .json({
-        message: err.keyPattern?.email
-          ? "An account already uses that email."
-          : "This doctor already has a schedule on that date.",
-      });
+    return res.status(409).json({
+      message: err.keyPattern?.email
+        ? "An account already uses that email."
+        : "This doctor already has a schedule on that date.",
+    });
   if (err.public) return res.status(err.status).json({ message: err.message });
   if (
     err.type === "entity.parse.failed" ||
@@ -136,6 +134,7 @@ if (require.main === module) {
           )
           ? err.message
           : err.name,
+        err.code || "",
         "Check database access and server settings.",
       );
       process.exit(1);

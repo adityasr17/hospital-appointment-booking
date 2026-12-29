@@ -19,6 +19,7 @@ Open http://127.0.0.1:5000. The demo prints the sign-in addresses and a new temp
 - Patients can register, search for a doctor by name or specialty, see fees, jump to the next available date and hold a time for two minutes. The dashboard supports rescheduling, cancellation, calendar downloads, history and printable paid invoices.
 - Doctors can publish working hours with a break, filter visits, record clinic payments, mark visits completed or missed and review revenue.
 - Administrators can register doctors, create schedules and review appointments, payment status, revenue, popular doctors and patient growth.
+- The key icon in the header lets a signed-in user change their password and sign out all current sessions.
 - Light and dark themes follow the device setting until the visitor chooses a preference. All appointments use Indian Standard Time and 15-minute intervals.
 
 ## Persistent installation

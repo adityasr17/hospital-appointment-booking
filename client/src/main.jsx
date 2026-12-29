@@ -14,6 +14,7 @@ import "@fontsource-variable/plus-jakarta-sans";
 import "./index.css";
 import { session, logout } from "./api";
 import Auth from "./pages/Auth";
+import Password from "./components/Password";
 
 const Patient = lazy(() => import("./pages/PatientDashboard"));
 const Booking = lazy(() => import("./pages/Booking"));
@@ -94,6 +95,7 @@ function App() {
           )}
           <div className="row">
             <Theme />
+            <Password />
             <button
               className="plain logout"
               onClick={logout}

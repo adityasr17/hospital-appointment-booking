@@ -249,4 +249,26 @@ test("authenticated booking lifecycle", { timeout: 90000 }, async (t) => {
       );
     },
   );
+  await t.test("password changes invalidate active sessions", async () => {
+    const newPassword = crypto.randomBytes(16).toString("hex");
+    await request(
+      "auth/change-password",
+      patient,
+      { currentPassword: "incorrect", newPassword },
+      400,
+    );
+    await request(
+      "auth/change-password",
+      patient,
+      { currentPassword: password, newPassword },
+      204,
+    );
+    await request("patient/upcoming", patient, null, 401);
+    await request("auth/login", null, register, 401);
+    const { token } = await request("auth/login", null, {
+      email: register.email,
+      password: newPassword,
+    });
+    await request("patient/upcoming", token);
+  });
 });
