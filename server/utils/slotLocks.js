@@ -1,50 +1,98 @@
-const slotLocks = {};
+const Availability = require("../models/Availability");
+const { check, checkId, checkFuture } = require("./clinic");
 
-let ioInstance = null;
-
-const setIO = (io) => {
-  ioInstance = io;
-};
-
-const lockSlot = (key, userId) => {
-  if (slotLocks[key]) return false;
-
-  slotLocks[key] = {
-    userId,
-    expiresAt: Date.now() + 2 * 60 * 1000
+const holdFields = { "slots.$.heldBy": 1, "slots.$.holdUntil": 1 };
+function available({ doctorId, date, slotTime }, userId) {
+  checkId(doctorId);
+  checkFuture({ date, slotTime });
+  return {
+    doctorId,
+    date,
+    slots: {
+      $elemMatch: {
+        time: slotTime,
+        isBooked: false,
+        $or: [
+          { heldBy: null },
+          { heldBy: userId },
+          { holdUntil: { $lte: new Date() } },
+        ],
+      },
+    },
   };
+}
 
-  // Parse key to extract doctorId, date, slotTime for the release event
-  const [doctorId, date, slotTime] = key.split("_");
+function notify(req, { doctorId, date }) {
+  req.app
+    .get("io")
+    .emit("availabilityChanged", { doctorId: String(doctorId), date });
+}
 
-  setTimeout(() => {
-    if (slotLocks[key]) {
-      delete slotLocks[key];
+async function hold(req, res) {
+  const until = new Date(Date.now() + 120000);
+  const result = await Availability.updateOne(
+    available(req.body, req.user.id),
+    { $set: { "slots.$.heldBy": req.user.id, "slots.$.holdUntil": until } },
+  );
+  check(
+    result.matchedCount,
+    "Someone else has selected this time. Please choose another.",
+    409,
+  );
+  notify(req, req.body);
+  // Expiry is enforced by MongoDB queries, even after a restart.
+  setTimeout(() => notify(req, req.body), 120100).unref();
+  res.json({ until });
+}
 
-      // Emit slotReleased so clients can unlock the UI
-      if (ioInstance) {
-        ioInstance.emit("slotReleased", { doctorId, date, slotTime });
-      }
-    }
-  }, 2 * 60 * 1000);
+async function release(req, res) {
+  const { doctorId, date, slotTime } = req.body;
+  checkId(doctorId);
+  check(
+    typeof date === "string" && typeof slotTime === "string",
+    "Choose a slot.",
+  );
+  const result = await Availability.updateOne(
+    {
+      doctorId,
+      date,
+      slots: {
+        $elemMatch: {
+          time: slotTime,
+          heldBy: req.user.id,
+          isBooked: false,
+        },
+      },
+    },
+    { $unset: holdFields },
+  );
+  if (result.modifiedCount) notify(req, req.body);
+  res.sendStatus(204);
+}
 
-  return true;
-};
+async function claim(slot, patientId, session) {
+  const result = await Availability.updateOne(
+    available(slot, patientId),
+    { $set: { "slots.$.isBooked": true }, $unset: holdFields },
+    { session },
+  );
+  check(result.modifiedCount, "This time is no longer available.", 409);
+}
 
-const releaseSlot = (key) => {
-  if (slotLocks[key]) {
-    delete slotLocks[key];
-
-    // Parse key and emit release event
-    const [doctorId, date, slotTime] = key.split("_");
-    if (ioInstance) {
-      ioInstance.emit("slotReleased", { doctorId, date, slotTime });
-    }
-  }
-};
-
-const getLock = (key) => {
-  return slotLocks[key] || null;
-};
-
-module.exports = { lockSlot, releaseSlot, getLock, setIO };
+async function free({ doctorId, date, slotTime }, session) {
+  const result = await Availability.updateOne(
+    {
+      doctorId,
+      date,
+      slots: { $elemMatch: { time: slotTime, isBooked: true } },
+    },
+    { $set: { "slots.$.isBooked": false }, $unset: holdFields },
+    { session },
+  );
+  check(
+    result.modifiedCount,
+    "The clinic schedule has changed. Please contact reception.",
+    409,
+  );
+}
+module.exports = { hold, release, claim, free, notify };

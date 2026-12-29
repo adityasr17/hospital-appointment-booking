@@ -1,48 +1,46 @@
 const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const { check, checkAccount } = require("../utils/clinic");
 
 exports.register = async (req, res) => {
-  try {
-    const { name, email, password } = req.body;
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const user = await User.create({
-      name,
-      email,
-      password: hashedPassword,
-      role: "patient",
+  const { name, email, password } = req.body;
+  checkAccount(req.body);
+  const user = await User.create({
+    name: name.trim(),
+    email: email.trim().toLowerCase(),
+    password: await bcrypt.hash(password, 12),
+    role: "patient",
+  });
+  res
+    .status(201)
+    .json({
+      _id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
     });
-
-    res.status(201).json(user);
-  } catch (error) {
-    res.status(400).json({ message: error.message });
-  }
 };
 
 exports.login = async (req, res) => {
-  try {
-    const { email, password } = req.body;
-
-    const user = await User.findOne({ email });
-
-    if (!user)
-      return res.status(400).json({ message: "User not found" });
-
-    const isMatch = await bcrypt.compare(password, user.password);
-
-    if (!isMatch)
-      return res.status(400).json({ message: "Invalid credentials" });
-
-    const token = jwt.sign(
-      { id: user._id, role: user.role, name: user.name, email: user.email },
-      process.env.JWT_SECRET,
-      { expiresIn: "1d" }
-    );
-
-    res.json({ token });
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  const { email, password } = req.body;
+  check(
+    typeof email === "string" && typeof password === "string",
+    "Enter your email and password.",
+  );
+  const normalized = email.trim();
+  const user = await User.findOne({
+    email: { $in: [normalized, normalized.toLowerCase()] },
+  });
+  check(
+    user && (await bcrypt.compare(password, user.password)),
+    "Email or password is incorrect.",
+    401,
+  );
+  const token = jwt.sign(
+    { id: user.id, role: user.role, name: user.name, email: user.email },
+    process.env.JWT_SECRET,
+    { expiresIn: "1d" },
+  );
+  res.json({ token });
 };

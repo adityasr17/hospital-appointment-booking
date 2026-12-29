@@ -1,29 +1,37 @@
 {
-  "name": "server",
+  "name": "medbook-server",
   "version": "1.0.0",
-  "main": "index.js",
-  "scripts": {
-    "dev": "nodemon server.js",
-    "start": "node server.js"
+  "private": true,
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "",
+  "scripts": {
+    "dev": "node server.js",
+    "watch": "node --watch server.js",
+    "start": "node server.js",
+    "postinstall": "node scripts/render-build.js",
+    "build:client": "npm ci --prefix ../client --include=dev && npm run build --prefix ../client",
+    "test": "node --test test/*.test.js"
+  },
   "dependencies": {
     "bcryptjs": "^3.0.3",
-    "cloudinary": "^2.9.0",
-    "cors": "^2.8.6",
     "dotenv": "^17.2.4",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.3.0",
+    "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
-    "mongodb": "^7.1.0",
     "mongoose": "^9.2.1",
-    "multer": "^2.0.2",
     "razorpay": "^2.9.6",
     "socket.io": "^4.8.3"
   },
   "devDependencies": {
-    "nodemon": "^3.1.11"
+    "mongodb-memory-server-core": "^11.0.0",
+    "socket.io-client": "^4.8.3"
+  },
+  "overrides": {
+    "mongodb-memory-server-core": {
+      "mongodb": "~7.10.0"
+    }
   }
 }

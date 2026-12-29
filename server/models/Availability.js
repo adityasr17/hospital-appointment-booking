@@ -2,6 +2,8 @@ const mongoose = require("mongoose");
 
 const slotSchema = new mongoose.Schema({
   time: String,
+  heldBy: mongoose.Schema.Types.ObjectId,
+  holdUntil: Date,
   isBooked: {
     type: Boolean,
     default: false,

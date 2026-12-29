@@ -1,11 +1,18 @@
 const express = require("express");
 const router = express.Router();
 
-const { createOrder, verifyPayment, revertBooking } = require("../controllers/paymentController");
-const { protect } = require("../middleware/authMiddleware");
+const {
+  createOrder,
+  verifyPayment,
+  reconcile,
+  revertBooking,
+} = require("../controllers/paymentController");
+const { protect, authorize } = require("../middleware/authMiddleware");
 
-router.post("/create-order", protect, createOrder);
-router.post("/verify", protect, verifyPayment);
-router.post("/revert", protect, revertBooking);
+router.use(protect, authorize("patient"));
+router.post("/create-order", createOrder);
+router.post("/verify", verifyPayment);
+router.post("/reconcile", reconcile);
+router.post("/revert", revertBooking);
 
 module.exports = router;

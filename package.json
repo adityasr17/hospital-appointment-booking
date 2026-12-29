@@ -1,5 +1,12 @@
 {
-  "dependencies": {
-    "bcryptjs": "^3.0.3"
+  "name": "medbook",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build": "npm ci --prefix server --omit=dev --ignore-scripts && npm run build:client --prefix server",
+    "start": "node server/server.js",
+    "test": "npm test --prefix server",
+    "setup": "npm ci --prefix server && npm ci --prefix client",
+    "demo": "node server/scripts/demo.js"
   }
 }

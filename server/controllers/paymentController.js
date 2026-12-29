@@ -1,136 +1,121 @@
-const razorpay = require("../config/razorpay");
 const crypto = require("crypto");
+const razorpay = require("../config/razorpay");
 const Appointment = require("../models/Appointment");
-const Availability = require("../models/Availability");
+const { check, checkId, checkFuture } = require("../utils/clinic");
+const { cancel } = require("./availabilityController");
 
-// Create order
+const criteria = (req) => {
+  check(razorpay, "Online payments are unavailable.", 503);
+  checkId(req.body.appointmentId);
+  return {
+    _id: req.body.appointmentId,
+    patientId: req.user.id,
+    status: "Booked",
+    paymentMethod: "online",
+  };
+};
+
 exports.createOrder = async (req, res) => {
-  try {
-    const { appointmentId, amount } = req.body;
-
-    // Verify the appointment exists and belongs to the requesting user
-    const appointment = await Appointment.findOne({
-      _id: appointmentId,
-      patientId: req.user.id,
-    });
-
-    if (!appointment) {
-      return res.status(404).json({ message: "Appointment not found or not authorized" });
-    }
-
-    if (appointment.paymentStatus === "Paid") {
-      return res.status(400).json({ message: "Appointment is already paid" });
-    }
-
-    const options = {
-      amount: amount * 100, // Razorpay works in paise
-      currency: "INR",
-      receipt: appointmentId,
-    };
-
+  const filter = { ...criteria(req), paymentStatus: "Pending" };
+  const appointment = await Appointment.findOne(filter);
+  check(appointment, "No unpaid appointment found.", 404);
+  checkFuture(appointment);
+  const options = {
+    amount: Math.round(appointment.amount * 100),
+    currency: "INR",
+    receipt: appointment.id,
+  };
+  let id = appointment.razorpayOrderId;
+  if (!id) {
     const order = await razorpay.orders.create(options);
-
-    // Store the Razorpay order ID on the appointment for reconciliation
-    appointment.razorpayOrderId = order.id;
-    await appointment.save();
-
-    res.json(order);
-
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
-};
-
-// Verify payment — cryptographically validates the Razorpay signature
-exports.verifyPayment = async (req, res) => {
-  try {
-    const { appointmentId, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-
-    // Validate required fields
-    if (!appointmentId || !razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      return res.status(400).json({ message: "Missing required payment verification fields" });
-    }
-
-    // Verify the appointment exists and belongs to the requesting user
-    const appointment = await Appointment.findOne({
-      _id: appointmentId,
-      patientId: req.user.id,
-    });
-
-    if (!appointment) {
-      return res.status(404).json({ message: "Appointment not found or not authorized" });
-    }
-
-    if (appointment.paymentStatus === "Paid") {
-      return res.status(400).json({ message: "Payment already verified" });
-    }
-
-    // Verify that the order ID matches what we stored
-    if (appointment.razorpayOrderId && appointment.razorpayOrderId !== razorpay_order_id) {
-      return res.status(400).json({ message: "Order ID mismatch" });
-    }
-
-    // Cryptographically verify the Razorpay signature
-    const expectedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(razorpay_order_id + "|" + razorpay_payment_id)
-      .digest("hex");
-
-    if (expectedSignature !== razorpay_signature) {
-      return res.status(400).json({ message: "Payment verification failed — invalid signature" });
-    }
-
-    // Signature is valid — mark as paid
-    await Appointment.findByIdAndUpdate(appointmentId, {
-      paymentStatus: "Paid"
-    });
-
-    res.json({ message: "Payment verified and confirmed successfully" });
-
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
-};
-
-// Revert booking when payment fails or is dismissed
-exports.revertBooking = async (req, res) => {
-  try {
-    const { appointmentId } = req.body;
-
-    const appointment = await Appointment.findById(appointmentId);
-
-    if (!appointment) {
-      return res.status(404).json({ message: "Appointment not found" });
-    }
-
-    // Authorization: only the patient who booked can revert
-    if (appointment.patientId.toString() !== req.user.id) {
-      return res.status(403).json({ message: "Not authorized to revert this booking" });
-    }
-
-    // Only revert if payment is still Pending
-    if (appointment.paymentStatus === "Paid") {
-      return res.status(400).json({ message: "Cannot revert a paid appointment" });
-    }
-
-    // Free the slot back
-    await Availability.findOneAndUpdate(
-      {
-        doctorId: appointment.doctorId,
-        date: appointment.date,
-        "slots.time": appointment.slotTime,
-      },
-      {
-        $set: { "slots.$.isBooked": false },
-      }
+    const saved = await Appointment.findOneAndUpdate(
+      { ...filter, razorpayOrderId: null },
+      { razorpayOrderId: order.id },
+      { returnDocument: "after" },
     );
-
-    // Delete the unpaid appointment
-    await Appointment.findByIdAndDelete(appointmentId);
-
-    res.json({ message: "Booking reverted successfully" });
-
-  } catch (error) {
-    res.status(500).json({ message: error.message });
+    check(saved, "Checkout already started or booking changed.", 409);
+    id = saved.razorpayOrderId;
   }
+  res.json({ id, ...options, key: process.env.RAZORPAY_KEY_ID });
 };
+
+exports.verifyPayment = async (req, res) => {
+  const filter = criteria(req);
+  const {
+    razorpay_order_id: order,
+    razorpay_payment_id: payment,
+    razorpay_signature: signature,
+  } = req.body;
+  check(
+    typeof order === "string" &&
+      order &&
+      typeof payment === "string" &&
+      payment &&
+      typeof signature === "string" &&
+      /^[a-f0-9]{64}$/.test(signature),
+    "Invalid payment details.",
+  );
+  const appointment = await Appointment.findOne({
+    ...filter,
+    razorpayOrderId: order,
+  });
+  check(appointment, "Order does not match this appointment.", 409);
+  const expected = crypto
+    .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+    .update(order + "|" + payment)
+    .digest();
+  check(
+    crypto.timingSafeEqual(expected, Buffer.from(signature, "hex")),
+    "Invalid payment signature.",
+  );
+  const details = await razorpay.payments.fetch(payment);
+  await confirm(filter, appointment, details);
+  res.json({ message: "Payment verified." });
+};
+
+async function confirm(filter, appointment, details) {
+  check(
+    details.status === "captured" &&
+      details.order_id === appointment.razorpayOrderId &&
+      details.amount === Math.round(appointment.amount * 100) &&
+      details.currency === "INR",
+    "The payment has not been confirmed. Check payment status before trying again.",
+    409,
+  );
+  const updated = await Appointment.updateOne(
+    {
+      ...filter,
+      razorpayOrderId: details.order_id,
+      $or: [{ paymentStatus: "Pending" }, { razorpayPaymentId: details.id }],
+    },
+    { paymentStatus: "Paid", razorpayPaymentId: details.id },
+  );
+  check(
+    updated.matchedCount,
+    "Booking changed. Contact reception with your payment reference.",
+    409,
+  );
+}
+
+// Recovery if checkout succeeded but the tab closed before the callback.
+exports.reconcile = async (req, res) => {
+  const filter = criteria(req);
+  const appointment = await Appointment.findOne(filter);
+  check(
+    appointment?.razorpayOrderId,
+    "No online order found. Contact reception for help.",
+    404,
+  );
+  const payments = await razorpay.orders.fetchPayments(
+    appointment.razorpayOrderId,
+  );
+  const captured = payments.items.find((p) => p.status === "captured");
+  check(
+    captured,
+    "No confirmed payment yet. If you paid, check again later or contact reception.",
+    409,
+  );
+  await confirm(filter, appointment, captured);
+  res.json({ message: "Payment confirmed." });
+};
+exports.revertBooking = (req, res) => cancel(req, res, true);

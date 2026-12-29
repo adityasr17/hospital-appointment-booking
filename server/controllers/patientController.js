@@ -1,152 +1,86 @@
+const mongoose = require("mongoose");
 const Appointment = require("../models/Appointment");
-const Availability = require("../models/Availability");
-const User = require("../models/User");
+const { check, checkId, checkFuture, today, time } = require("../utils/clinic");
+const { free, claim, notify } = require("../utils/slotLocks");
 
-// 1️⃣ Get upcoming appointments for the logged-in patient
-exports.getUpcomingAppointments = async (req, res) => {
-  try {
-    const today = new Date().toISOString().split("T")[0];
-
-    const appointments = await Appointment.find({
-      patientId: req.user.id,
+function list(upcoming) {
+  return async (req, res) => {
+    const day = today(),
+      clock = time();
+    const future = {
       status: "Booked",
-      date: { $gte: today }
-    })
-      .populate("doctorId", "name specialization consultationFee")
-      .sort({ date: 1, slotTime: 1 });
+      $or: [{ date: { $gt: day } }, { date: day, slotTime: { $gt: clock } }],
+    };
+    const direction = upcoming ? 1 : -1;
+    res.json(
+      await Appointment.find({
+        patientId: req.user.id,
+        ...(upcoming ? future : { $nor: [future] }),
+      })
+        .populate("doctorId", "name specialization consultationFee")
+        .sort({ date: direction, slotTime: direction }),
+    );
+  };
+}
+exports.getUpcomingAppointments = list(true);
+exports.getPastAppointments = list(false);
 
-    res.json(appointments);
-
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
-};
-
-// 2️⃣ Get past appointment history
-exports.getPastAppointments = async (req, res) => {
-  try {
-    const today = new Date().toISOString().split("T")[0];
-
-    const appointments = await Appointment.find({
-      patientId: req.user.id,
-      $or: [
-        { date: { $lt: today } },
-        { status: { $in: ["Completed", "Cancelled", "No Show"] } }
-      ]
-    })
-      .populate("doctorId", "name specialization consultationFee")
-      .sort({ date: -1, slotTime: -1 });
-
-    res.json(appointments);
-
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
-};
-
-// 3️⃣ Get invoice data for a specific appointment
 exports.getInvoice = async (req, res) => {
-  try {
-    const { appointmentId } = req.params;
-
-    const appointment = await Appointment.findOne({
-      _id: appointmentId,
-      patientId: req.user.id
-    })
-      .populate("doctorId", "name specialization consultationFee")
-      .populate("patientId", "name email");
-
-    if (!appointment) {
-      return res.status(404).json({ message: "Appointment not found" });
-    }
-
-    res.json({
-      invoiceId: `INV-${appointment._id.toString().slice(-8).toUpperCase()}`,
-      patientName: appointment.patientId.name,
-      patientEmail: appointment.patientId.email,
-      doctorName: appointment.doctorId.name,
-      specialization: appointment.doctorId.specialization,
-      date: appointment.date,
-      slotTime: appointment.slotTime,
-      amount: appointment.amount,
-      paymentStatus: appointment.paymentStatus,
-      status: appointment.status,
-      createdAt: appointment.createdAt
-    });
-
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+  checkId(req.params.appointmentId);
+  const a = await Appointment.findOne({
+    _id: req.params.appointmentId,
+    patientId: req.user.id,
+    paymentStatus: "Paid",
+  })
+    .populate("doctorId", "name specialization")
+    .populate("patientId", "name email");
+  check(a, "Paid invoice not found.", 404);
+  res.json({
+    invoiceId: "INV-" + a.id.slice(-8).toUpperCase(),
+    patientName: a.patientId?.name,
+    patientEmail: a.patientId?.email,
+    doctorName: a.doctorId?.name,
+    specialization: a.doctorId?.specialization,
+    date: a.date,
+    slotTime: a.slotTime,
+    amount: a.amount,
+    paymentStatus: a.paymentStatus,
+    status: a.status,
+    createdAt: a.createdAt,
+  });
 };
 
-// 4️⃣ Reschedule an appointment
 exports.rescheduleAppointment = async (req, res) => {
-  try {
-    const { appointmentId, newDate, newSlotTime } = req.body;
-
-    const appointment = await Appointment.findOne({
-      _id: appointmentId,
-      patientId: req.user.id,
-      status: "Booked"
-    });
-
-    if (!appointment) {
-      return res.status(404).json({ message: "Appointment not found or not eligible for rescheduling" });
-    }
-
-    // Free the old slot
-    await Availability.findOneAndUpdate(
-      {
-        doctorId: appointment.doctorId,
-        date: appointment.date,
-        "slots.time": appointment.slotTime,
-      },
-      {
-        $set: { "slots.$.isBooked": false },
-      }
-    );
-
-    // Book the new slot atomically
-    const updatedAvailability = await Availability.findOneAndUpdate(
-      {
-        doctorId: appointment.doctorId,
-        date: newDate,
-        slots: {
-          $elemMatch: {
-            time: newSlotTime,
-            isBooked: false,
-          },
-        },
-      },
-      {
-        $set: { "slots.$.isBooked": true },
-      },
-      { new: true }
-    );
-
-    if (!updatedAvailability) {
-      // Re-book the old slot since new one failed
-      await Availability.findOneAndUpdate(
-        {
-          doctorId: appointment.doctorId,
-          date: appointment.date,
-          "slots.time": appointment.slotTime,
-        },
-        {
-          $set: { "slots.$.isBooked": true },
-        }
+  const { appointmentId, newDate: date, newSlotTime: slotTime } = req.body;
+  checkId(appointmentId);
+  checkFuture({ date, slotTime });
+  const patientId = req.user.id;
+  const { previous, appointment } = await mongoose.connection.transaction(
+    async (session) => {
+      const appt = await Appointment.findOne({
+        _id: appointmentId,
+        patientId,
+        status: "Booked",
+      }).session(session);
+      check(appt, "This appointment cannot be rescheduled.", 409);
+      checkFuture(appt);
+      const previous = {
+        doctorId: appt.doctorId,
+        date: appt.date,
+        slotTime: appt.slotTime,
+      };
+      await claim(
+        { doctorId: appt.doctorId, date, slotTime },
+        patientId,
+        session,
       );
-      return res.status(400).json({ message: "New slot is not available" });
-    }
-
-    // Update the appointment record
-    appointment.date = newDate;
-    appointment.slotTime = newSlotTime;
-    await appointment.save();
-
-    res.json({ message: "Appointment rescheduled successfully", appointment });
-
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
+      await free(previous, session);
+      appt.date = date;
+      appt.slotTime = slotTime;
+      return { previous, appointment: await appt.save({ session }) };
+    },
+  );
+  notify(req, previous);
+  notify(req, appointment);
+  res.json({ message: "Appointment rescheduled.", appointment });
 };

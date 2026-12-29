@@ -1,53 +1,39 @@
-const generateSlots = (startTime, endTime, breakStart, breakEnd) => {
+const { checkTime, check } = require("./clinic");
+
+function minutes(value) {
+  checkTime(value);
+  const [h, m] = value.split(":").map(Number);
+  return h * 60 + m;
+}
+
+module.exports = function generateSlots(
+  startTime,
+  endTime,
+  breakStart,
+  breakEnd,
+) {
+  const start = minutes(startTime),
+    end = minutes(endTime);
+  check(end > start, "End time must be after start time.");
+  const pause = Boolean(breakStart || breakEnd);
+  if (pause) {
+    check(breakStart && breakEnd, "Provide both break times.");
+    check(
+      minutes(breakStart) >= start &&
+        minutes(breakEnd) <= end &&
+        breakEnd > breakStart,
+      "The break must be within working hours.",
+    );
+  }
   const slots = [];
-
-  const toMinutes = (time) => {
-    if (!time || typeof time !== 'string') return null;
-    const parts = time.split(":");
-    if (parts.length !== 2) return null; // Invalid format
-    const [hours, minutes] = parts.map(Number);
-    if (isNaN(hours) || isNaN(minutes)) return null;
-    return hours * 60 + minutes;
-  };
-
-  const toTimeFormat = (minutes) => {
-    const h = Math.floor(minutes / 60);
-    const m = minutes % 60;
-    return `${h.toString().padStart(2, "0")}:${m
-      .toString()
-      .padStart(2, "0")}`;
-  };
-
-  let current = toMinutes(startTime);
-  const end = toMinutes(endTime);
-  let breakS = breakStart ? toMinutes(breakStart) : null;
-  let breakE = breakEnd ? toMinutes(breakEnd) : null;
-
-  if (current === null || end === null) {
-    throw new Error("Invalid start or end time format. Use HH:MM");
-  }
-
-  // If break times are invalid but provided, strict validation should probably fail
-  // But to be consistent with "no break if invalid", we could check if user INTENDED a break.
-  // However, silent failure was the original bug.
-  if (breakStart && breakStart !== "undefined" && breakStart !== "null" && breakS === null) throw new Error("Invalid break start time format. Use HH:MM");
-  if (breakEnd && breakEnd !== "undefined" && breakEnd !== "null" && breakE === null) throw new Error("Invalid break end time format. Use HH:MM");
-
-  while (current + 15 <= end) {
-    if (breakS !== null && breakE !== null && current >= breakS && current < breakE) {
-      current += 15;
+  for (let t = start; t + 15 <= end; t += 15) {
+    if (pause && t < minutes(breakEnd) && t + 15 > minutes(breakStart))
       continue;
-    }
-    
-    slots.push({
-      time: toTimeFormat(current),
-      isBooked: false,
-    });
-
-    current += 15;
+    const time = [Math.floor(t / 60), t % 60]
+      .map((n) => String(n).padStart(2, "0"))
+      .join(":");
+    slots.push({ time, isBooked: false });
   }
-
+  check(slots.length, "Allow at least one full 15-minute slot.");
   return slots;
 };
-
-module.exports = generateSlots;
